@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+
+# Environment
+.env
+
+# Jupyter
+.ipynb_checkpoints/
+
+# Models
+models/*.pkl
+
+# Logs
+logs/
+
+# VS Code
+.vscode/
+
+# Dataset (optional if too large)
+data/raw/
+data/processed/
+
+# macOS
+.DS_Store
