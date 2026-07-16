@@ -22,5 +22,8 @@ logs/
 data/raw/
 data/processed/
 
+# Generated EDA tables
+reports/tables/
+
 # macOS
 .DS_Store

@@ -1,0 +1,22 @@
+
+The proposed ML-integrated framework was evaluated using the generated
+optimization and prediction datasets.
+
+Compared with the traditional allocation strategy, the proposed model
+reduced the average packet delay from
+114.13 ms to
+90.97 ms,
+corresponding to an improvement of
+20.29%.
+
+Similarly, the average packet loss decreased from
+0.00310
+to
+0.00220,
+yielding a packet-loss reduction of
+30.00%.
+
+The trained LightGBM model achieved an average QoS score of
+43.74,
+while maintaining an average SLA compliance of
+0.46%.
