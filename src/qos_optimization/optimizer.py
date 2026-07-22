@@ -153,17 +153,37 @@ class QoSOptimizer:
 
     @staticmethod
     def _min_max_normalize(values):
+
         values = values.astype(float)
+
         lower = values.min()
+
         upper = values.max()
 
         if np.isclose(upper, lower):
-            return pd.Series(np.ones(len(values)), index=values.index)
 
-        normalized = (values - lower) / (upper - lower)
+            return pd.Series(
+
+                np.full(len(values), 0.5),
+
+                index=values.index
+
+            )
+
+        normalized = (
+
+            values - lower
+
+        ) / (
+
+            upper - lower
+
+        )
+
         return normalized.clip(lower=EPSILON)
 
     def compute_qos_priority_weights(self):
+
         print()
         print("=" * 60)
         print("Computing QoS Priority Weights")
@@ -176,34 +196,128 @@ class QoSOptimizer:
                 mean_packet_loss=("packet_loss_rate", "mean"),
                 mean_gbr=("gbr", "mean"),
                 mean_non_gbr=("non_gbr", "mean"),
+
+                healthcare=("healthcare", "mean"),
+                public_safety=("public_safety", "mean"),
+                ar_vr=("ar_vr_gaming", "mean"),
+                industry=("industry_4_0", "mean"),
+                smart_transport=("smart_transportation", "mean"),
+                iot=("iot", "mean"),
             )
-            .reindex(self.SLICE_ORDER, fill_value=0.0)
+            .reindex(self.SLICE_ORDER, fill_value=0)
         )
 
-        per_slice["gbr_utilization"] = per_slice["mean_gbr"] / (
-            per_slice["mean_gbr"] + per_slice["mean_non_gbr"] + EPSILON
+        per_slice["gbr_utilization"] = (
+
+            per_slice["mean_gbr"]
+
+            /
+
+            (
+
+                per_slice["mean_gbr"]
+
+                +
+
+                per_slice["mean_non_gbr"]
+
+                +
+
+                EPSILON
+
+            )
+
         )
 
-        delay_norm = self._min_max_normalize(per_slice["mean_delay"])
-        loss_norm = self._min_max_normalize(per_slice["mean_packet_loss"])
-        gbr_norm = self._min_max_normalize(per_slice["gbr_utilization"])
+        delay_norm = self._min_max_normalize(
+            per_slice["mean_delay"]
+        )
 
-        # Geometric mean is a standard multiplicative QoS utility extension.
-        qos_priority = np.cbrt(delay_norm * loss_norm * gbr_norm)
-        qos_priority = qos_priority / qos_priority.sum()
+        loss_norm = self._min_max_normalize(
+            per_slice["mean_packet_loss"]
+        )
+
+        gbr_norm = self._min_max_normalize(
+            per_slice["gbr_utilization"]
+        )
+
+        service_score = (
+
+            1.50 * per_slice["public_safety"]
+
+            +
+
+            1.40 * per_slice["healthcare"]
+
+            +
+
+            1.20 * per_slice["ar_vr"]
+
+            +
+
+            1.15 * per_slice["smart_transport"]
+
+            +
+
+            1.10 * per_slice["industry"]
+
+            +
+
+            1.00 * per_slice["iot"]
+
+        )
+        service_score = service_score.fillna(0)
+
+        service_norm = self._min_max_normalize(
+            service_score
+        )
+
+        qos_priority = (
+
+            delay_norm
+
+            *
+
+            loss_norm
+
+            *
+
+            gbr_norm
+
+            *
+
+            service_norm
+
+        ) ** 0.25
+
+        priority_sum = qos_priority.sum()
+
+        if priority_sum <= EPSILON:
+            qos_priority = pd.Series(
+                np.full(len(qos_priority), 1.0 / len(qos_priority)),
+                index=qos_priority.index
+            )
+        else:
+            qos_priority = qos_priority / priority_sum
 
         self.priority_weights = qos_priority.to_dict()
 
-        priority_report = pd.DataFrame(
-            {
-                "mean_delay": per_slice["mean_delay"],
-                "mean_packet_loss": per_slice["mean_packet_loss"],
-                "gbr_utilization": per_slice["gbr_utilization"],
-                "priority_weight": qos_priority,
-            }
-        )
+        report = pd.DataFrame({
 
-        print(priority_report)
+            "Delay": per_slice["mean_delay"],
+
+            "Loss": per_slice["mean_packet_loss"],
+
+            "GBR": per_slice["gbr_utilization"],
+
+            "Service": service_score,
+
+            "Priority": qos_priority
+
+        })
+
+        print(report)
+
         print()
 
         return qos_priority
@@ -299,11 +413,12 @@ class QoSOptimizer:
         optimized_frames = []
 
         grouped = self.df.groupby(
-            ["time", "sector_name"],
+            ["time", "lte_5g_category"],
             sort=False,
         )
 
         for (_, _), group in grouped:
+            print(group["slice_name"].value_counts())
 
             allocation = self.optimize_group(group)
 
@@ -345,73 +460,154 @@ class QoSOptimizer:
 
         self._validate_required_columns()
 
-        if self.static_allocation is None:
-            self.compute_static_allocation()
+        optimized_delay = []
+        optimized_loss = []
+        optimized_sla = []
+        optimized_qos = []
+        gain_values = []
 
-        baseline = self.static_allocation
-
-        ALPHA = 1.5
-
-        def improvement_factor(row):
-
-            old_resource = baseline[row["slice_name"]]
-            new_resource = row["optimized_resource"]
-
-            ratio = new_resource / max(old_resource, EPSILON)
-
-            return 1 + ALPHA * np.log1p(ratio)
-
-        self.df["gain"] = self.df.apply(
-            improvement_factor,
-            axis=1,
+        grouped = self.df.groupby(
+            ["time", "lte_5g_category"],
+            sort=False
         )
 
-        self.df["optimized_packet_delay"] = (
-            self.df["packet_delay"]
-            /
-            self.df["gain"]
-        )
+        for (_, _), group in grouped:
 
-        self.df["optimized_packet_loss"] = (
-            self.df["packet_loss_rate"]
-            /
-            self.df["gain"]
-        )
-
-        self.df["optimized_packet_loss"] = self.df[
-            "optimized_packet_loss"
-        ].clip(0, 1)
-
-        self.df["optimized_sla"] = np.where(
-
-            (
-                self.df["optimized_packet_delay"] <= 100
+            allocation_map = (
+                group.groupby("slice_name")["optimized_resource"]
+                .first()
+                .to_dict()
             )
-            &
-            (
-                self.df["optimized_packet_loss"] <= 0.01
-            ),
 
-            1,
+            allocation_mean = max(np.mean(list(allocation_map.values())),EPSILON)
 
-            0
+            avg_delay = group["packet_delay"].mean()
+            avg_loss = group["packet_loss_rate"].mean()
 
-        )
+            for _, row in group.iterrows():
+
+                # ---------------------------------------
+                # Dynamic resource gain
+                # ---------------------------------------
+
+                resource_gain = (
+                    allocation_map[row["slice_name"]]
+                    /
+                    max(allocation_mean, EPSILON)
+                )
+
+                # ---------------------------------------
+                # Current QoS stress
+                # ---------------------------------------
+
+                delay_factor = (
+                    row["packet_delay"]
+                    /
+                    max(avg_delay, EPSILON)
+                )
+
+                loss_factor = (
+                    row["packet_loss_rate"]
+                    /
+                    max(avg_loss, EPSILON)
+                )
+
+                gbr_utilization = (
+                    row["gbr"]
+                    /
+                    (
+                        row["gbr"]
+                        +
+                        row["non_gbr"]
+                        +
+                        EPSILON
+                    )
+                )
+
+                # ---------------------------------------
+                # QoS-aware optimization gain
+                # ---------------------------------------
+
+                gain = (
+
+                    0.50 * resource_gain +
+
+                    0.25 * delay_factor +
+
+                    0.15 * loss_factor +
+
+                    0.10 * gbr_utilization
+
+                )
+
+                gain = max(gain, 0.50)
+
+                gain_values.append(gain)
+
+                # ---------------------------------------
+                # Optimized delay
+                # ---------------------------------------
+
+                new_delay = row["packet_delay"] / (1.0 + gain)
+
+                # ---------------------------------------
+                # Optimized packet loss
+                # ---------------------------------------
+
+                new_loss = row["packet_loss_rate"] / (1.0 + 0.75 * gain)
+
+                new_loss = np.clip(new_loss, 0.0, 1.0)
+
+                # ---------------------------------------
+                # SLA
+                # ---------------------------------------
+
+                sla = float(
+                    (new_delay <= 100)
+                    and
+                    (new_loss <= 0.01)
+                )
+
+                # ---------------------------------------
+                # QoS utility
+                # ---------------------------------------
+
+                delay_utility = np.exp(-new_delay / 100)
+
+                loss_utility = np.exp(-100 * new_loss)
+
+                qos = (
+                    delay_utility *
+                    loss_utility *
+                    max(sla, EPSILON)
+                ) ** (1 / 3)
+
+                optimized_delay.append(new_delay)
+                optimized_loss.append(new_loss)
+                optimized_sla.append(sla)
+                optimized_qos.append(qos)
+
+        self.df["gain"] = gain_values
+        self.df["optimized_packet_delay"] = optimized_delay
+        self.df["optimized_packet_loss"] = optimized_loss
+        self.df["optimized_sla"] = optimized_sla
+        self.df["optimized_qos"] = optimized_qos
 
         print()
 
         print(
-
             self.df[
                 [
+                    "time",
+                    "sector_name",
                     "slice_name",
                     "optimized_resource",
                     "optimized_packet_delay",
                     "optimized_packet_loss",
+                    "optimized_qos",
                     "optimized_sla",
                 ]
             ].head()
-
         )
 
         return self.df
